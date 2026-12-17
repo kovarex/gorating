@@ -134,4 +134,8 @@ test "dates, classes, keys and saved pages"
         "9496b93e843191764377a6ded1621378c38e6bddeda078f586bd2f604d9335f1.html");
   check(scrapeDoAddress("t&k", "https://www.europeangodatabase.eu/EGD/x.php?a=1&b=2") ==
         "https://api.scrape.do/?url=https%3A%2F%2Fwww.europeangodatabase.eu%2FEGD%2Fx.php%3Fa%3D1%26b%3D2&token=t%26k");
+  // Asked again: scrape.do's 502 and other server errors, too many requests; not a missing page or
+  // a token without credits.
+  check(egdFetchWorthRetrying(502) && egdFetchWorthRetrying(503) && egdFetchWorthRetrying(429));
+  check(!egdFetchWorthRetrying(401) && !egdFetchWorthRetrying(404) && !egdFetchWorthRetrying(200));
 }
