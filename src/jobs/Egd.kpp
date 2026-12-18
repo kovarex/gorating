@@ -18,11 +18,25 @@ String scrapeDoAddress(StringView token, StringView url)
   return toString("https://api.scrape.do/?url=", url::urlEncode(url), "&token=", url::urlEncode(token));
 }
 
+// Whether a failed answer is worth asking again (fetchEgd): scrape.do's 502 when it could not reach
+// the page in time, other server errors and too many requests; not 401 (the token or its credits).
+// kovarex, 2026-12-17: the hourly job failed once on a 502 and mailed it; asked again a minute
+// later, the page came at once.
+bool egdFetchWorthRetrying(i32 status)
+{
+  return status == 429 || (status >= 500 && status <= 599);
+}
+
+// How many times fetchEgd asks before it gives up, and how long it waits before each new try.
+constexpr i32 egdFetchAttempts = 3;
+constexpr i64 egdFetchRetryWaitMilliseconds = 15000;
+
 String fetchEgd(const GoratingConfig& config, StringView url, StringView form = "")
 {
   if (!config.egdPageDirectory.empty())
     return goratingReadFile(config.egdPageDirectory + "/" + egdPageName(url, form));
   String address = config.scrapeDoToken.empty() ? String(url) : scrapeDoAddress(config.scrapeDoToken, url);
+  StringView source = config.scrapeDoToken.empty() ? "EGD" : "scrape.do";
   httpclient::HttpClientRequest request;
   request.url = address;
   request.timeoutMilliseconds = 120000; // scrape.do waits for the page it fetches
@@ -33,10 +47,28 @@ String fetchEgd(const GoratingConfig& config, StringView url, StringView form = 
     request.headers.push_back(httpclient::HttpClientHeader{String("Content-Type"), String("application/x-www-form-urlencoded")});
     request.body = String(form);
   }
-  httpclient::HttpClientResponse page = httpclient::fetch(request);
-  if (page.status != 200)
-    throw GoratingError(toString(StringView(config.scrapeDoToken.empty() ? "EGD" : "scrape.do"), " answered ", page.status, " for ", url));
-  return page.body;
+  // A server error, too many requests or no answer at all is asked again (scrape.do bills only the
+  // answers that worked); the last try's failure is the one thrown.
+  for (i32 attempt = 1;; ++attempt)
+  {
+    if (attempt > 1)
+      thisThread::sleepFor(Milliseconds(egdFetchRetryWaitMilliseconds * (attempt - 1)));
+    bool last = attempt == egdFetchAttempts;
+    try
+    {
+      httpclient::HttpClientResponse page = httpclient::fetch(request);
+      if (page.status == 200)
+        return page.body;
+      if (last || !egdFetchWorthRetrying(page.status))
+        throw GoratingError(toString(source, " answered ", page.status, " for ", url,
+                                     attempt > 1 ? toString(" (", attempt, " tries)") : String()));
+    }
+    catch (const httpclient::HttpClientError& e)
+    {
+      if (last)
+        throw GoratingError(toString(source, " failed for ", url, " (", attempt, " tries): ", StringView(e.what())));
+    }
+  }
 }
 
 // PHP's is_numeric for what EGD's pages hold: an optional sign, digits, a point, an exponent.
